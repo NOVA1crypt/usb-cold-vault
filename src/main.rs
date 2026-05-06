@@ -8,15 +8,15 @@ use std::os::unix::fs::PermissionsExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use argon2::Argon2;
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use bip39::{Language, Mnemonic};
 use bitcoin::{
+    Address, Network, PublicKey as BtcPublicKey,
     bip32::{ChildNumber, DerivationPath, Xpriv},
     ecdsa as btc_ecdsa,
     key::CompressedPublicKey,
     psbt::Psbt,
     sighash::{EcdsaSighashType, SighashCache},
-    Address, Network, PublicKey as BtcPublicKey,
 };
 use chacha20poly1305::{
     ChaCha20Poly1305, Key, Nonce,
@@ -38,7 +38,12 @@ const DEFAULT_VAULT_PATH: &str = ".usb-wallet/vault.json";
 const KDF_MEMO: &str = "argon2id-default";
 #[cfg(target_os = "macos")]
 const USB_APP_NAME: &str = "USB Crypto Wallet.app";
-const USB_BIN_NAME: &str = if cfg!(target_os = "windows") { "usb-crypto-wallet.exe" } else { "usb-crypto-wallet" };
+#[cfg(not(target_os = "macos"))]
+const USB_BIN_NAME: &str = if cfg!(target_os = "windows") {
+    "usb-crypto-wallet.exe"
+} else {
+    "usb-crypto-wallet"
+};
 const USB_DATA_DIR: &str = ".usb-crypto-wallet";
 
 const CHAINS: &[(&str, u64)] = &[
@@ -300,7 +305,11 @@ impl WalletGui {
             self.message = "Le mot de passe doit faire au moins 12 caracteres.".to_string();
             return;
         }
-        match create_vault_with_passphrase(&self.vault_path, self.name.clone(), self.passphrase.clone()) {
+        match create_vault_with_passphrase(
+            &self.vault_path,
+            self.name.clone(),
+            self.passphrase.clone(),
+        ) {
             Ok(plaintext) => {
                 self.cached_addresses = compute_addresses(&plaintext);
                 self.unlocked = Some(plaintext);
@@ -331,7 +340,11 @@ impl WalletGui {
         match install_wallet_app_on_usb(&usb_root) {
             Ok(()) => {
                 let vault_path = usb_vault_path(&usb_root);
-                match create_vault_with_passphrase(&vault_path, self.name.clone(), self.passphrase.clone()) {
+                match create_vault_with_passphrase(
+                    &vault_path,
+                    self.name.clone(),
+                    self.passphrase.clone(),
+                ) {
                     Ok(_) => {
                         self.message = format!(
                             "Wallet installe sur {}. Lance l'app depuis la cle USB.",
@@ -379,7 +392,11 @@ impl WalletGui {
             self.new_label.trim().to_string()
         };
         let derivation_path = next_account_path(&vault, self.new_asset);
-        vault.accounts.push(Account { asset: self.new_asset, label, derivation_path });
+        vault.accounts.push(Account {
+            asset: self.new_asset,
+            label,
+            derivation_path,
+        });
         match write_vault(&self.vault_path, &vault, self.passphrase.clone()) {
             Ok(()) => {
                 self.cached_addresses = compute_addresses(&vault);
@@ -392,7 +409,9 @@ impl WalletGui {
     }
 
     fn lock_accounts(&mut self) {
-        let Some(mut vault) = self.unlocked.clone() else { return; };
+        let Some(mut vault) = self.unlocked.clone() else {
+            return;
+        };
         vault.accounts_locked = true;
         match write_vault(&self.vault_path, &vault, self.passphrase.clone()) {
             Ok(()) => {
@@ -423,33 +442,54 @@ impl WalletGui {
     }
 
     fn sign_btc_send(&mut self) {
-        let Some(vault) = self.unlocked.as_ref() else { return; };
-        let btc_accounts: Vec<(usize, &Account)> = vault.accounts.iter().enumerate()
-            .filter(|(_, a)| a.asset == Asset::Btc).collect();
+        let Some(vault) = self.unlocked.as_ref() else {
+            return;
+        };
+        let btc_accounts: Vec<(usize, &Account)> = vault
+            .accounts
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.asset == Asset::Btc)
+            .collect();
         let Some((_, account)) = btc_accounts.get(self.send_from_idx) else {
             self.message = "Aucun compte BTC selectionne.".to_string();
             return;
         };
-        match sign_btc_psbt(&vault.seed_phrase, &account.derivation_path, self.btc_psbt.trim()) {
+        match sign_btc_psbt(
+            &vault.seed_phrase,
+            &account.derivation_path,
+            self.btc_psbt.trim(),
+        ) {
             Ok(signed) => {
                 self.btc_psbt_result = signed;
-                self.message = "PSBT signe. Copiez-le et diffusez-le via Sparrow, Electrum ou un full node.".to_string();
+                self.message =
+                    "PSBT signe. Copiez-le et diffusez-le via Sparrow, Electrum ou un full node."
+                        .to_string();
             }
             Err(e) => self.message = format!("Erreur PSBT : {e}"),
         }
     }
 
     fn sign_sol_send(&mut self) {
-        let Some(vault) = self.unlocked.as_ref() else { return; };
-        let sol_accounts: Vec<(usize, &Account)> = vault.accounts.iter().enumerate()
-            .filter(|(_, a)| a.asset == Asset::Sol).collect();
+        let Some(vault) = self.unlocked.as_ref() else {
+            return;
+        };
+        let sol_accounts: Vec<(usize, &Account)> = vault
+            .accounts
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.asset == Asset::Sol)
+            .collect();
         let Some((_, account)) = sol_accounts.get(self.send_from_idx) else {
             self.message = "Aucun compte SOL selectionne.".to_string();
             return;
         };
         let amount_sol: f64 = match self.sol_amount.trim().replace(',', ".").parse() {
             Ok(n) => n,
-            Err(_) => { self.message = "Montant SOL invalide.".to_string(); return; }
+            Err(_) => {
+                self.message = "Montant SOL invalide.".to_string();
+                return;
+            }
         };
         let lamports = (amount_sol * 1_000_000_000.0) as u64;
         match sign_sol_transfer(
@@ -461,7 +501,8 @@ impl WalletGui {
         ) {
             Ok(tx) => {
                 self.sol_result = tx;
-                self.message = "Transaction SOL signee. Diffusez-la via solana CLI ou Solscan.".to_string();
+                self.message =
+                    "Transaction SOL signee. Diffusez-la via solana CLI ou Solscan.".to_string();
             }
             Err(e) => self.message = format!("Erreur SOL : {e}"),
         }
@@ -481,7 +522,12 @@ impl WalletGui {
             self.message = format!("Seed invalide : {e}");
             return;
         }
-        match create_vault_from_seed(&self.vault_path, self.name.clone(), seed_phrase, self.passphrase.clone()) {
+        match create_vault_from_seed(
+            &self.vault_path,
+            self.name.clone(),
+            seed_phrase,
+            self.passphrase.clone(),
+        ) {
             Ok(plaintext) => {
                 self.cached_addresses = compute_addresses(&plaintext);
                 self.unlocked = Some(plaintext);
@@ -494,8 +540,12 @@ impl WalletGui {
     }
 
     fn delete_account(&mut self, index: usize) {
-        let Some(mut vault) = self.unlocked.clone() else { return; };
-        if index >= vault.accounts.len() { return; }
+        let Some(mut vault) = self.unlocked.clone() else {
+            return;
+        };
+        if index >= vault.accounts.len() {
+            return;
+        }
         let label = vault.accounts[index].label.clone();
         vault.accounts.remove(index);
         match write_vault(&self.vault_path, &vault, self.passphrase.clone()) {
@@ -509,7 +559,9 @@ impl WalletGui {
     }
 
     fn sign_send(&mut self) {
-        let Some(vault) = self.unlocked.as_ref() else { return; };
+        let Some(vault) = self.unlocked.as_ref() else {
+            return;
+        };
 
         let eth_accounts: Vec<(usize, &Account)> = vault
             .accounts
@@ -525,37 +577,54 @@ impl WalletGui {
 
         let nonce: u64 = match self.send_nonce.trim().parse() {
             Ok(n) => n,
-            Err(_) => { self.message = "Nonce invalide.".to_string(); return; }
+            Err(_) => {
+                self.message = "Nonce invalide.".to_string();
+                return;
+            }
         };
         let gas_price_gwei: u64 = match self.send_gas_price.trim().parse() {
             Ok(n) => n,
-            Err(_) => { self.message = "Prix du gas invalide.".to_string(); return; }
+            Err(_) => {
+                self.message = "Prix du gas invalide.".to_string();
+                return;
+            }
         };
         let gas_limit: u64 = match self.send_gas_limit.trim().parse() {
             Ok(n) => n,
-            Err(_) => { self.message = "Limite de gas invalide.".to_string(); return; }
+            Err(_) => {
+                self.message = "Limite de gas invalide.".to_string();
+                return;
+            }
         };
         let amount_eth: f64 = match self.send_amount.trim().replace(',', ".").parse() {
             Ok(n) => n,
-            Err(_) => { self.message = "Montant invalide.".to_string(); return; }
+            Err(_) => {
+                self.message = "Montant invalide.".to_string();
+                return;
+            }
         };
-        let chain_id = CHAINS.get(self.send_chain_idx).map(|(_, id)| *id).unwrap_or(1);
+        let chain_id = CHAINS
+            .get(self.send_chain_idx)
+            .map(|(_, id)| *id)
+            .unwrap_or(1);
         let value_wei = (amount_eth * 1e18) as u64;
         let gas_price_wei = gas_price_gwei * 1_000_000_000;
 
-        match sign_eth_tx(
-            &vault.seed_phrase,
-            &account.derivation_path,
+        let tx = EthTx {
             nonce,
             gas_price_wei,
             gas_limit,
-            self.send_to.trim(),
+            to: self.send_to.trim(),
             value_wei,
             chain_id,
-        ) {
+        };
+
+        match sign_eth_tx(&vault.seed_phrase, &account.derivation_path, tx) {
             Ok(hex) => {
                 self.send_result = hex;
-                self.message = "Transaction signee. Copiez le hex et diffusez-le depuis un noeud connecte.".to_string();
+                self.message =
+                    "Transaction signee. Copiez le hex et diffusez-le depuis un noeud connecte."
+                        .to_string();
                 let _ = account_idx; // suppress unused warning
             }
             Err(err) => self.message = format!("Erreur de signature: {err}"),
@@ -583,7 +652,10 @@ impl eframe::App for WalletGui {
                 ui.add_space(10.0);
                 match self.mode {
                     GuiMode::Installer => {
-                        ui.label(egui::RichText::new("Installateur").color(egui::Color32::from_rgb(200, 180, 100)));
+                        ui.label(
+                            egui::RichText::new("Installateur")
+                                .color(egui::Color32::from_rgb(200, 180, 100)),
+                        );
                     }
                     GuiMode::Wallet => {
                         status_badge(ui, self.vault_path.exists(), self.unlocked.is_some());
@@ -619,9 +691,16 @@ impl eframe::App for WalletGui {
 impl WalletGui {
     fn installer_screen(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            ui.label(egui::RichText::new("Creer une cle USB wallet").size(16.0).strong());
+            ui.label(
+                egui::RichText::new("Creer une cle USB wallet")
+                    .size(16.0)
+                    .strong(),
+            );
             ui.add_space(4.0);
-            ui.label(egui::RichText::new("L'app va etre copiee sur la cle USB avec le coffre chiffre.").color(egui::Color32::GRAY));
+            ui.label(
+                egui::RichText::new("L'app va etre copiee sur la cle USB avec le coffre chiffre.")
+                    .color(egui::Color32::GRAY),
+            );
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
@@ -633,7 +712,10 @@ impl WalletGui {
             });
 
             if self.usb_mounts.is_empty() {
-                ui.label(egui::RichText::new("Aucune cle USB detectee.").color(egui::Color32::from_rgb(220, 120, 80)));
+                ui.label(
+                    egui::RichText::new("Aucune cle USB detectee.")
+                        .color(egui::Color32::from_rgb(220, 120, 80)),
+                );
             } else {
                 egui::ComboBox::from_id_salt("usb_mount")
                     .selected_text(
@@ -644,14 +726,28 @@ impl WalletGui {
                     )
                     .show_ui(ui, |ui| {
                         for (i, mount) in self.usb_mounts.iter().enumerate() {
-                            ui.selectable_value(&mut self.selected_usb, i, mount.display().to_string());
+                            ui.selectable_value(
+                                &mut self.selected_usb,
+                                i,
+                                mount.display().to_string(),
+                            );
                         }
                     });
 
                 ui.add_space(6.0);
                 labeled_field(ui, "Nom du wallet", &mut self.name, false);
-                labeled_field(ui, "Mot de passe (12 car. min.)", &mut self.passphrase, true);
-                labeled_field(ui, "Repeter le mot de passe", &mut self.confirm_passphrase, true);
+                labeled_field(
+                    ui,
+                    "Mot de passe (12 car. min.)",
+                    &mut self.passphrase,
+                    true,
+                );
+                labeled_field(
+                    ui,
+                    "Repeter le mot de passe",
+                    &mut self.confirm_passphrase,
+                    true,
+                );
                 ui.add_space(6.0);
                 if primary_button(ui, "Installer sur la cle USB").clicked() {
                     self.create_usb_wallet();
@@ -670,10 +766,16 @@ impl WalletGui {
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.selectable_label(!self.import_mode, "Nouveau wallet").clicked() {
+                if ui
+                    .selectable_label(!self.import_mode, "Nouveau wallet")
+                    .clicked()
+                {
                     self.import_mode = false;
                 }
-                if ui.selectable_label(self.import_mode, "Importer une seed").clicked() {
+                if ui
+                    .selectable_label(self.import_mode, "Importer une seed")
+                    .clicked()
+                {
                     self.import_mode = true;
                 }
             });
@@ -681,28 +783,64 @@ impl WalletGui {
             ui.add_space(4.0);
 
             if self.import_mode {
-                ui.label(egui::RichText::new("Entrez votre seed BIP-39 (12 ou 24 mots separes par des espaces).").color(egui::Color32::GRAY).size(12.0));
+                ui.label(
+                    egui::RichText::new(
+                        "Entrez votre seed BIP-39 (12 ou 24 mots separes par des espaces).",
+                    )
+                    .color(egui::Color32::GRAY)
+                    .size(12.0),
+                );
                 ui.add_space(6.0);
                 labeled_field(ui, "Nom du wallet", &mut self.name, false);
-                ui.label(egui::RichText::new("Seed phrase").color(egui::Color32::GRAY).size(12.0));
+                ui.label(
+                    egui::RichText::new("Seed phrase")
+                        .color(egui::Color32::GRAY)
+                        .size(12.0),
+                );
                 ui.add(
                     egui::TextEdit::multiline(&mut self.import_seed_text)
                         .desired_rows(3)
                         .desired_width(f32::INFINITY)
                         .hint_text("abandon abandon abandon ..."),
                 );
-                labeled_field(ui, "Mot de passe (12 car. min.)", &mut self.passphrase, true);
-                labeled_field(ui, "Repeter le mot de passe", &mut self.confirm_passphrase, true);
+                labeled_field(
+                    ui,
+                    "Mot de passe (12 car. min.)",
+                    &mut self.passphrase,
+                    true,
+                );
+                labeled_field(
+                    ui,
+                    "Repeter le mot de passe",
+                    &mut self.confirm_passphrase,
+                    true,
+                );
                 ui.add_space(6.0);
                 if primary_button(ui, "Importer").clicked() || enter {
                     self.import_vault();
                 }
             } else {
-                ui.label(egui::RichText::new("Une seed BIP-39 de 24 mots sera generee et chiffree automatiquement.").color(egui::Color32::GRAY).size(12.0));
+                ui.label(
+                    egui::RichText::new(
+                        "Une seed BIP-39 de 24 mots sera generee et chiffree automatiquement.",
+                    )
+                    .color(egui::Color32::GRAY)
+                    .size(12.0),
+                );
                 ui.add_space(6.0);
                 labeled_field(ui, "Nom du wallet", &mut self.name, false);
-                labeled_field(ui, "Mot de passe (12 car. min.)", &mut self.passphrase, true);
-                labeled_field(ui, "Repeter le mot de passe", &mut self.confirm_passphrase, true);
+                labeled_field(
+                    ui,
+                    "Mot de passe (12 car. min.)",
+                    &mut self.passphrase,
+                    true,
+                );
+                labeled_field(
+                    ui,
+                    "Repeter le mot de passe",
+                    &mut self.confirm_passphrase,
+                    true,
+                );
                 ui.add_space(6.0);
                 if primary_button(ui, "Creer mon wallet").clicked() || enter {
                     self.create_vault();
@@ -716,7 +854,10 @@ impl WalletGui {
         card(ui, |ui| {
             ui.label(egui::RichText::new("Wallet verrouille").size(16.0).strong());
             ui.add_space(4.0);
-            ui.label(egui::RichText::new("Entre ton mot de passe pour acceder au coffre.").color(egui::Color32::GRAY));
+            ui.label(
+                egui::RichText::new("Entre ton mot de passe pour acceder au coffre.")
+                    .color(egui::Color32::GRAY),
+            );
             ui.add_space(8.0);
             labeled_field(ui, "Mot de passe", &mut self.passphrase, true);
             ui.add_space(4.0);
@@ -732,7 +873,13 @@ impl WalletGui {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&vault.name).size(17.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(egui::RichText::new("Verrouiller").color(egui::Color32::from_rgb(220, 100, 80))).clicked() {
+                    if ui
+                        .button(
+                            egui::RichText::new("Verrouiller")
+                                .color(egui::Color32::from_rgb(220, 100, 80)),
+                        )
+                        .clicked()
+                    {
                         self.lock();
                     }
                 });
@@ -771,56 +918,76 @@ impl WalletGui {
         }
 
         if !vault.accounts_locked {
-        card(ui, |ui| {
-            ui.label(egui::RichText::new("Ajouter un compte").strong());
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for asset in Asset::ALL {
-                    let selected = self.new_asset == asset;
-                    let text = egui::RichText::new(asset.as_str())
-                        .color(if selected { egui::Color32::WHITE } else { asset.color() })
-                        .strong();
-                    let button = egui::Button::new(text)
-                        .min_size(egui::vec2(90.0, 36.0))
-                        .fill(if selected { asset.color().linear_multiply(0.5) } else { egui::Color32::from_rgb(30, 34, 46) })
-                        .stroke(egui::Stroke::new(1.5, asset.color()));
-                    if ui.add(button).clicked() {
-                        self.new_asset = asset;
+            card(ui, |ui| {
+                ui.label(egui::RichText::new("Ajouter un compte").strong());
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for asset in Asset::ALL {
+                        let selected = self.new_asset == asset;
+                        let text = egui::RichText::new(asset.as_str())
+                            .color(if selected {
+                                egui::Color32::WHITE
+                            } else {
+                                asset.color()
+                            })
+                            .strong();
+                        let button = egui::Button::new(text)
+                            .min_size(egui::vec2(90.0, 36.0))
+                            .fill(if selected {
+                                asset.color().linear_multiply(0.5)
+                            } else {
+                                egui::Color32::from_rgb(30, 34, 46)
+                            })
+                            .stroke(egui::Stroke::new(1.5, asset.color()));
+                        if ui.add(button).clicked() {
+                            self.new_asset = asset;
+                        }
                     }
+                });
+                ui.add_space(4.0);
+                labeled_field(
+                    ui,
+                    "Label (laisser vide = auto)",
+                    &mut self.new_label,
+                    false,
+                );
+                ui.add_space(4.0);
+                if primary_button(ui, "Ajouter").clicked() {
+                    self.add_account();
                 }
             });
             ui.add_space(4.0);
-            labeled_field(ui, "Label (laisser vide = auto)", &mut self.new_label, false);
-            ui.add_space(4.0);
-            if primary_button(ui, "Ajouter").clicked() {
-                self.add_account();
-            }
-        });
-        ui.add_space(4.0);
         } // end !accounts_locked
 
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("Mes comptes ({})", vault.accounts.len())).strong());
+                ui.label(
+                    egui::RichText::new(format!("Mes comptes ({})", vault.accounts.len())).strong(),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.checkbox(&mut self.show_advanced, "Details techniques");
                 });
             });
             ui.add_space(4.0);
             if vault.accounts.is_empty() {
-                ui.label(egui::RichText::new("Aucun compte. Ajoute-en un ci-dessus.").color(egui::Color32::GRAY));
+                ui.label(
+                    egui::RichText::new("Aucun compte. Ajoute-en un ci-dessus.")
+                        .color(egui::Color32::GRAY),
+                );
             } else {
                 let locked = vault.accounts_locked;
                 let mut to_delete: Option<usize> = None;
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    for (i, account) in vault.accounts.iter().enumerate() {
-                        let address = self.cached_addresses.get(i).and_then(|a| a.as_deref());
-                        if account_card(ui, account, address, self.show_advanced, !locked) {
-                            to_delete = Some(i);
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (i, account) in vault.accounts.iter().enumerate() {
+                            let address = self.cached_addresses.get(i).and_then(|a| a.as_deref());
+                            if account_card(ui, account, address, self.show_advanced, !locked) {
+                                to_delete = Some(i);
+                            }
+                            ui.add_space(4.0);
                         }
-                        ui.add_space(4.0);
-                    }
-                });
+                    });
                 if let Some(idx) = to_delete {
                     self.delete_account(idx);
                 }
@@ -834,14 +1001,28 @@ impl WalletGui {
             ui.label(egui::RichText::new("Choisir la crypto a envoyer").strong());
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                for asset in [Asset::Btc, Asset::Eth, Asset::Sol, Asset::Xmr, Asset::Railgun] {
+                for asset in [
+                    Asset::Btc,
+                    Asset::Eth,
+                    Asset::Sol,
+                    Asset::Xmr,
+                    Asset::Railgun,
+                ] {
                     let sel = self.send_asset == asset;
                     let text = egui::RichText::new(asset.as_str())
-                        .color(if sel { egui::Color32::WHITE } else { asset.color() })
+                        .color(if sel {
+                            egui::Color32::WHITE
+                        } else {
+                            asset.color()
+                        })
                         .strong();
                     let btn = egui::Button::new(text)
                         .min_size(egui::vec2(90.0, 34.0))
-                        .fill(if sel { asset.color().linear_multiply(0.5) } else { egui::Color32::from_rgb(30, 34, 46) })
+                        .fill(if sel {
+                            asset.color().linear_multiply(0.5)
+                        } else {
+                            egui::Color32::from_rgb(30, 34, 46)
+                        })
                         .stroke(egui::Stroke::new(1.5, asset.color()));
                     if ui.add(btn).clicked() {
                         self.send_asset = asset;
@@ -869,50 +1050,84 @@ impl WalletGui {
 
     fn tab_send_eth(&mut self, ui: &mut egui::Ui, vault: &VaultPlaintext) {
         let asset = self.send_asset;
-        let eth_accounts: Vec<(usize, &Account)> = vault.accounts.iter().enumerate()
+        let eth_accounts: Vec<(usize, &Account)> = vault
+            .accounts
+            .iter()
+            .enumerate()
             .filter(|(_, a)| a.asset == asset)
             .collect();
 
         card(ui, |ui| {
             ui.label(egui::RichText::new("Signer une transaction ETH (EIP-155)").strong());
             ui.add_space(2.0);
-            ui.label(egui::RichText::new("Signee offline. Collez le hex sur Etherscan → Broadcast Raw Transaction.").color(egui::Color32::GRAY).size(12.0));
+            ui.label(
+                egui::RichText::new(
+                    "Signee offline. Collez le hex sur Etherscan → Broadcast Raw Transaction.",
+                )
+                .color(egui::Color32::GRAY)
+                .size(12.0),
+            );
             ui.add_space(8.0);
 
             if eth_accounts.is_empty() {
-                ui.label(egui::RichText::new("Aucun compte. Ajoutez-en un dans l'onglet Comptes.").color(egui::Color32::from_rgb(220, 120, 80)));
+                ui.label(
+                    egui::RichText::new("Aucun compte. Ajoutez-en un dans l'onglet Comptes.")
+                        .color(egui::Color32::from_rgb(220, 120, 80)),
+                );
                 return;
             }
 
-            let sel_label = eth_accounts.get(self.send_from_idx).map(|(_, a)| a.label.as_str()).unwrap_or("—");
+            let sel_label = eth_accounts
+                .get(self.send_from_idx)
+                .map(|(_, a)| a.label.as_str())
+                .unwrap_or("—");
             ui.label("Compte source");
-            egui::ComboBox::from_id_salt("eth_send_from").selected_text(sel_label).show_ui(ui, |ui| {
-                for (idx, (_, acc)) in eth_accounts.iter().enumerate() {
-                    ui.selectable_value(&mut self.send_from_idx, idx, &acc.label);
-                }
-            });
+            egui::ComboBox::from_id_salt("eth_send_from")
+                .selected_text(sel_label)
+                .show_ui(ui, |ui| {
+                    for (idx, (_, acc)) in eth_accounts.iter().enumerate() {
+                        ui.selectable_value(&mut self.send_from_idx, idx, &acc.label);
+                    }
+                });
 
             ui.add_space(4.0);
             labeled_field(ui, "Adresse destinataire (0x...)", &mut self.send_to, false);
             ui.columns(2, |cols| {
                 cols[0].label("Montant (ETH)");
-                cols[0].add(egui::TextEdit::singleline(&mut self.send_amount).desired_width(f32::INFINITY));
+                cols[0].add(
+                    egui::TextEdit::singleline(&mut self.send_amount).desired_width(f32::INFINITY),
+                );
                 cols[1].label("Nonce");
-                cols[1].add(egui::TextEdit::singleline(&mut self.send_nonce).hint_text("ex: 5").desired_width(f32::INFINITY));
+                cols[1].add(
+                    egui::TextEdit::singleline(&mut self.send_nonce)
+                        .hint_text("ex: 5")
+                        .desired_width(f32::INFINITY),
+                );
             });
             ui.columns(2, |cols| {
                 cols[0].label("Gas price (Gwei)");
-                cols[0].add(egui::TextEdit::singleline(&mut self.send_gas_price).desired_width(f32::INFINITY));
+                cols[0].add(
+                    egui::TextEdit::singleline(&mut self.send_gas_price)
+                        .desired_width(f32::INFINITY),
+                );
                 cols[1].label("Gas limit");
-                cols[1].add(egui::TextEdit::singleline(&mut self.send_gas_limit).desired_width(f32::INFINITY));
+                cols[1].add(
+                    egui::TextEdit::singleline(&mut self.send_gas_limit)
+                        .desired_width(f32::INFINITY),
+                );
             });
             ui.label("Reseau");
-            let sel_chain = CHAINS.get(self.send_chain_idx).map(|(n, _)| *n).unwrap_or("Ethereum");
-            egui::ComboBox::from_id_salt("send_chain").selected_text(sel_chain).show_ui(ui, |ui| {
-                for (idx, (name, _)) in CHAINS.iter().enumerate() {
-                    ui.selectable_value(&mut self.send_chain_idx, idx, *name);
-                }
-            });
+            let sel_chain = CHAINS
+                .get(self.send_chain_idx)
+                .map(|(n, _)| *n)
+                .unwrap_or("Ethereum");
+            egui::ComboBox::from_id_salt("send_chain")
+                .selected_text(sel_chain)
+                .show_ui(ui, |ui| {
+                    for (idx, (name, _)) in CHAINS.iter().enumerate() {
+                        ui.selectable_value(&mut self.send_chain_idx, idx, *name);
+                    }
+                });
             ui.add_space(8.0);
             if primary_button(ui, "Signer la transaction").clicked() {
                 self.sign_send();
@@ -921,13 +1136,22 @@ impl WalletGui {
 
         if !self.send_result.is_empty() {
             ui.add_space(4.0);
-            result_card(ui, "Transaction signee (hex)", &self.send_result.clone(), "Diffusez sur Etherscan → Broadcast Raw Transaction.");
+            result_card(
+                ui,
+                "Transaction signee (hex)",
+                &self.send_result.clone(),
+                "Diffusez sur Etherscan → Broadcast Raw Transaction.",
+            );
         }
     }
 
     fn tab_send_btc(&mut self, ui: &mut egui::Ui, vault: &VaultPlaintext) {
-        let btc_accounts: Vec<(usize, &Account)> = vault.accounts.iter().enumerate()
-            .filter(|(_, a)| a.asset == Asset::Btc).collect();
+        let btc_accounts: Vec<(usize, &Account)> = vault
+            .accounts
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.asset == Asset::Btc)
+            .collect();
 
         card(ui, |ui| {
             ui.label(egui::RichText::new("Signer un PSBT Bitcoin").strong());
@@ -936,20 +1160,37 @@ impl WalletGui {
             ui.add_space(8.0);
 
             if btc_accounts.is_empty() {
-                ui.label(egui::RichText::new("Aucun compte BTC. Ajoutez-en un dans l'onglet Comptes.").color(egui::Color32::from_rgb(220, 120, 80)));
+                ui.label(
+                    egui::RichText::new("Aucun compte BTC. Ajoutez-en un dans l'onglet Comptes.")
+                        .color(egui::Color32::from_rgb(220, 120, 80)),
+                );
                 return;
             }
 
-            let sel_label = btc_accounts.get(self.send_from_idx).map(|(_, a)| a.label.as_str()).unwrap_or("—");
+            let sel_label = btc_accounts
+                .get(self.send_from_idx)
+                .map(|(_, a)| a.label.as_str())
+                .unwrap_or("—");
             ui.label("Compte BTC");
-            egui::ComboBox::from_id_salt("btc_send_from").selected_text(sel_label).show_ui(ui, |ui| {
-                for (idx, (_, acc)) in btc_accounts.iter().enumerate() {
-                    ui.selectable_value(&mut self.send_from_idx, idx, &acc.label);
-                }
-            });
+            egui::ComboBox::from_id_salt("btc_send_from")
+                .selected_text(sel_label)
+                .show_ui(ui, |ui| {
+                    for (idx, (_, acc)) in btc_accounts.iter().enumerate() {
+                        ui.selectable_value(&mut self.send_from_idx, idx, &acc.label);
+                    }
+                });
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("PSBT (base64)").color(egui::Color32::GRAY).size(12.0));
-            ui.add(egui::TextEdit::multiline(&mut self.btc_psbt).desired_rows(4).desired_width(f32::INFINITY).hint_text("cHNidP8B..."));
+            ui.label(
+                egui::RichText::new("PSBT (base64)")
+                    .color(egui::Color32::GRAY)
+                    .size(12.0),
+            );
+            ui.add(
+                egui::TextEdit::multiline(&mut self.btc_psbt)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("cHNidP8B..."),
+            );
             ui.add_space(6.0);
             if primary_button(ui, "Signer le PSBT").clicked() {
                 self.sign_btc_send();
@@ -958,13 +1199,22 @@ impl WalletGui {
 
         if !self.btc_psbt_result.is_empty() {
             ui.add_space(4.0);
-            result_card(ui, "PSBT signe (base64)", &self.btc_psbt_result.clone(), "Reimportez dans Sparrow/Electrum pour finaliser et diffuser.");
+            result_card(
+                ui,
+                "PSBT signe (base64)",
+                &self.btc_psbt_result.clone(),
+                "Reimportez dans Sparrow/Electrum pour finaliser et diffuser.",
+            );
         }
     }
 
     fn tab_send_sol(&mut self, ui: &mut egui::Ui, vault: &VaultPlaintext) {
-        let sol_accounts: Vec<(usize, &Account)> = vault.accounts.iter().enumerate()
-            .filter(|(_, a)| a.asset == Asset::Sol).collect();
+        let sol_accounts: Vec<(usize, &Account)> = vault
+            .accounts
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.asset == Asset::Sol)
+            .collect();
 
         card(ui, |ui| {
             ui.label(egui::RichText::new("Signer un transfert SOL").strong());
@@ -973,24 +1223,43 @@ impl WalletGui {
             ui.add_space(8.0);
 
             if sol_accounts.is_empty() {
-                ui.label(egui::RichText::new("Aucun compte SOL. Ajoutez-en un dans l'onglet Comptes.").color(egui::Color32::from_rgb(220, 120, 80)));
+                ui.label(
+                    egui::RichText::new("Aucun compte SOL. Ajoutez-en un dans l'onglet Comptes.")
+                        .color(egui::Color32::from_rgb(220, 120, 80)),
+                );
                 return;
             }
 
-            let sel_label = sol_accounts.get(self.send_from_idx).map(|(_, a)| a.label.as_str()).unwrap_or("—");
+            let sel_label = sol_accounts
+                .get(self.send_from_idx)
+                .map(|(_, a)| a.label.as_str())
+                .unwrap_or("—");
             ui.label("Compte SOL");
-            egui::ComboBox::from_id_salt("sol_send_from").selected_text(sel_label).show_ui(ui, |ui| {
-                for (idx, (_, acc)) in sol_accounts.iter().enumerate() {
-                    ui.selectable_value(&mut self.send_from_idx, idx, &acc.label);
-                }
-            });
+            egui::ComboBox::from_id_salt("sol_send_from")
+                .selected_text(sel_label)
+                .show_ui(ui, |ui| {
+                    for (idx, (_, acc)) in sol_accounts.iter().enumerate() {
+                        ui.selectable_value(&mut self.send_from_idx, idx, &acc.label);
+                    }
+                });
             ui.add_space(4.0);
-            labeled_field(ui, "Adresse destinataire (base58)", &mut self.sol_recipient, false);
+            labeled_field(
+                ui,
+                "Adresse destinataire (base58)",
+                &mut self.sol_recipient,
+                false,
+            );
             ui.columns(2, |cols| {
                 cols[0].label("Montant (SOL)");
-                cols[0].add(egui::TextEdit::singleline(&mut self.sol_amount).desired_width(f32::INFINITY));
+                cols[0].add(
+                    egui::TextEdit::singleline(&mut self.sol_amount).desired_width(f32::INFINITY),
+                );
                 cols[1].label("Recent blockhash");
-                cols[1].add(egui::TextEdit::singleline(&mut self.sol_blockhash).hint_text("4vJ9...").desired_width(f32::INFINITY));
+                cols[1].add(
+                    egui::TextEdit::singleline(&mut self.sol_blockhash)
+                        .hint_text("4vJ9...")
+                        .desired_width(f32::INFINITY),
+                );
             });
             ui.add_space(8.0);
             if primary_button(ui, "Signer la transaction").clicked() {
@@ -1000,7 +1269,12 @@ impl WalletGui {
 
         if !self.sol_result.is_empty() {
             ui.add_space(4.0);
-            result_card(ui, "Transaction SOL signee (base64)", &self.sol_result.clone(), "Diffusez via `solana send-transaction` ou Solscan → Broadcast.");
+            result_card(
+                ui,
+                "Transaction SOL signee (base64)",
+                &self.sol_result.clone(),
+                "Diffusez via `solana send-transaction` ou Solscan → Broadcast.",
+            );
         }
     }
 
@@ -1011,19 +1285,35 @@ impl WalletGui {
             ui.add_space(4.0);
             ui.label(egui::RichText::new("La seed permet de recuperer tous tes comptes. N'affiche que sur une machine offline et de confiance.").color(egui::Color32::from_rgb(220, 160, 60)).size(12.0));
             ui.add_space(8.0);
-            if ui.button(if self.show_seed { "Masquer la seed" } else { "Afficher la seed" }).clicked() {
+            if ui
+                .button(if self.show_seed {
+                    "Masquer la seed"
+                } else {
+                    "Afficher la seed"
+                })
+                .clicked()
+            {
                 self.show_seed = !self.show_seed;
             }
             if self.show_seed {
                 ui.add_space(8.0);
                 let words: Vec<&str> = vault.seed_phrase.split_whitespace().collect();
-                egui::Grid::new("seed_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                    for (i, word) in words.iter().enumerate() {
-                        ui.label(egui::RichText::new(format!("{}.", i + 1)).color(egui::Color32::GRAY).size(11.0));
-                        ui.label(egui::RichText::new(*word).monospace().strong());
-                        if (i + 1) % 4 == 0 { ui.end_row(); }
-                    }
-                });
+                egui::Grid::new("seed_grid")
+                    .num_columns(4)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| {
+                        for (i, word) in words.iter().enumerate() {
+                            ui.label(
+                                egui::RichText::new(format!("{}.", i + 1))
+                                    .color(egui::Color32::GRAY)
+                                    .size(11.0),
+                            );
+                            ui.label(egui::RichText::new(*word).monospace().strong());
+                            if (i + 1) % 4 == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
                 ui.add_space(8.0);
                 if ui.small_button("Copier la seed").clicked() {
                     ui.ctx().copy_text(vault.seed_phrase.clone());
@@ -1039,18 +1329,40 @@ impl WalletGui {
             ui.add_space(4.0);
             if vault.accounts_locked {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("🔒 Comptes verrouilles").color(egui::Color32::from_rgb(80, 200, 120)));
-                    ui.label(egui::RichText::new("— aucun ajout ni suppression possible.").color(egui::Color32::GRAY).size(12.0));
+                    ui.label(
+                        egui::RichText::new("🔒 Comptes verrouilles")
+                            .color(egui::Color32::from_rgb(80, 200, 120)),
+                    );
+                    ui.label(
+                        egui::RichText::new("— aucun ajout ni suppression possible.")
+                            .color(egui::Color32::GRAY)
+                            .size(12.0),
+                    );
                 });
             } else {
                 ui.label(egui::RichText::new("Verrouillez les comptes pour empecher tout ajout ou suppression. Seul un reset efface le coffre.").color(egui::Color32::GRAY).size(12.0));
                 ui.add_space(6.0);
                 if !self.confirm_lock {
-                    if ui.add(egui::Button::new(egui::RichText::new("Verrouiller les comptes").color(egui::Color32::WHITE)).fill(egui::Color32::from_rgb(180, 120, 30)).min_size(egui::vec2(200.0, 34.0))).clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Verrouiller les comptes")
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(180, 120, 30))
+                            .min_size(egui::vec2(200.0, 34.0)),
+                        )
+                        .clicked()
+                    {
                         self.confirm_lock = true;
                     }
                 } else {
-                    ui.label(egui::RichText::new("Confirmer ? Cette action est irreversible sans reset.").color(egui::Color32::from_rgb(220, 160, 60)));
+                    ui.label(
+                        egui::RichText::new(
+                            "Confirmer ? Cette action est irreversible sans reset.",
+                        )
+                        .color(egui::Color32::from_rgb(220, 160, 60)),
+                    );
                     ui.horizontal(|ui| {
                         if primary_button(ui, "Oui, verrouiller").clicked() {
                             self.lock_accounts();
@@ -1072,13 +1384,32 @@ impl WalletGui {
             ui.label(egui::RichText::new("Efface definitivement le fichier vault.json. La seed ne sera recuperable que si vous l'avez notee.").color(egui::Color32::from_rgb(200, 80, 60)).size(12.0));
             ui.add_space(6.0);
             if !self.confirm_reset {
-                if ui.add(egui::Button::new(egui::RichText::new("Reinitialiser").color(egui::Color32::WHITE)).fill(egui::Color32::from_rgb(160, 50, 50)).min_size(egui::vec2(160.0, 34.0))).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Reinitialiser").color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(160, 50, 50))
+                        .min_size(egui::vec2(160.0, 34.0)),
+                    )
+                    .clicked()
+                {
                     self.confirm_reset = true;
                 }
             } else {
                 ui.label(egui::RichText::new("ATTENTION : toutes les cles seront effacees. Vous avez bien note votre seed ?").color(egui::Color32::from_rgb(220, 80, 60)));
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(egui::RichText::new("Oui, effacer definitivement").color(egui::Color32::WHITE)).fill(egui::Color32::from_rgb(180, 40, 40)).min_size(egui::vec2(230.0, 34.0))).clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Oui, effacer definitivement")
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(180, 40, 40))
+                            .min_size(egui::vec2(230.0, 34.0)),
+                        )
+                        .clicked()
+                    {
                         self.reset_vault();
                     }
                     if ui.button("Annuler").clicked() {
@@ -1125,17 +1456,36 @@ fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 
 fn tab_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let color = egui::Color32::from_rgb(36, 96, 110);
-    let text = egui::RichText::new(label).color(if selected { egui::Color32::WHITE } else { egui::Color32::GRAY });
+    let text = egui::RichText::new(label).color(if selected {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::GRAY
+    });
     ui.add(
         egui::Button::new(text)
-            .fill(if selected { color } else { egui::Color32::TRANSPARENT })
-            .stroke(egui::Stroke::new(1.0, if selected { color } else { egui::Color32::from_rgb(60, 66, 86) }))
+            .fill(if selected {
+                color
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(egui::Stroke::new(
+                1.0,
+                if selected {
+                    color
+                } else {
+                    egui::Color32::from_rgb(60, 66, 86)
+                },
+            ))
             .min_size(egui::vec2(110.0, 32.0)),
     )
 }
 
 fn labeled_field(ui: &mut egui::Ui, label: &str, value: &mut String, password: bool) {
-    ui.label(egui::RichText::new(label).color(egui::Color32::GRAY).size(12.0));
+    ui.label(
+        egui::RichText::new(label)
+            .color(egui::Color32::GRAY)
+            .size(12.0),
+    );
     ui.add(
         egui::TextEdit::singleline(value)
             .password(password)
@@ -1145,9 +1495,13 @@ fn labeled_field(ui: &mut egui::Ui, label: &str, value: &mut String, password: b
 
 fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(egui::RichText::new(label).color(egui::Color32::WHITE).strong())
-            .fill(egui::Color32::from_rgb(36, 96, 110))
-            .min_size(egui::vec2(160.0, 38.0)),
+        egui::Button::new(
+            egui::RichText::new(label)
+                .color(egui::Color32::WHITE)
+                .strong(),
+        )
+        .fill(egui::Color32::from_rgb(36, 96, 110))
+        .min_size(egui::vec2(160.0, 38.0)),
     )
 }
 
@@ -1162,13 +1516,29 @@ fn result_card(ui: &mut egui::Ui, title: &str, content: &str, hint: &str) {
         });
         ui.add_space(4.0);
         let mut text = content.to_string();
-        ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3).desired_width(f32::INFINITY).interactive(false).font(egui::TextStyle::Monospace));
+        ui.add(
+            egui::TextEdit::multiline(&mut text)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .interactive(false)
+                .font(egui::TextStyle::Monospace),
+        );
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(hint).color(egui::Color32::GRAY).size(12.0));
+        ui.label(
+            egui::RichText::new(hint)
+                .color(egui::Color32::GRAY)
+                .size(12.0),
+        );
     });
 }
 
-fn account_card(ui: &mut egui::Ui, account: &Account, address: Option<&str>, show_advanced: bool, show_delete: bool) -> bool {
+fn account_card(
+    ui: &mut egui::Ui,
+    account: &Account,
+    address: Option<&str>,
+    show_advanced: bool,
+    show_delete: bool,
+) -> bool {
     let mut delete_clicked = false;
     egui::Frame::new()
         .fill(egui::Color32::from_rgb(22, 25, 36))
@@ -1177,11 +1547,22 @@ fn account_card(ui: &mut egui::Ui, account: &Account, address: Option<&str>, sho
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(account.asset.as_str()).color(account.asset.color()).strong().size(14.0));
+                ui.label(
+                    egui::RichText::new(account.asset.as_str())
+                        .color(account.asset.color())
+                        .strong()
+                        .size(14.0),
+                );
                 ui.label(egui::RichText::new(&account.label).color(egui::Color32::LIGHT_GRAY));
                 if show_delete {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(egui::RichText::new("×").color(egui::Color32::from_rgb(180, 80, 80))).clicked() {
+                        if ui
+                            .small_button(
+                                egui::RichText::new("×")
+                                    .color(egui::Color32::from_rgb(180, 80, 80)),
+                            )
+                            .clicked()
+                        {
                             delete_clicked = true;
                         }
                     });
@@ -1191,20 +1572,35 @@ fn account_card(ui: &mut egui::Ui, account: &Account, address: Option<&str>, sho
             if let Some(addr) = address {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(
-                        egui::RichText::new(addr).monospace().size(11.0).color(egui::Color32::from_rgb(160, 200, 180))
-                    ).truncate());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(addr)
+                                .monospace()
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(160, 200, 180)),
+                        )
+                        .truncate(),
+                    );
                     if ui.small_button("Copier").clicked() {
                         ui.ctx().copy_text(addr.to_string());
                     }
                 });
             } else {
-                ui.label(egui::RichText::new("adresse non derivable (SOL/XMR bientot)").color(egui::Color32::DARK_GRAY).size(11.0));
+                ui.label(
+                    egui::RichText::new("adresse non derivable (SOL/XMR bientot)")
+                        .color(egui::Color32::DARK_GRAY)
+                        .size(11.0),
+                );
             }
 
             if show_advanced {
                 ui.add_space(2.0);
-                ui.label(egui::RichText::new(&account.derivation_path).monospace().size(10.0).color(egui::Color32::DARK_GRAY));
+                ui.label(
+                    egui::RichText::new(&account.derivation_path)
+                        .monospace()
+                        .size(10.0)
+                        .color(egui::Color32::DARK_GRAY),
+                );
             }
         });
     delete_clicked
@@ -1240,7 +1636,9 @@ fn compute_addresses(vault: &VaultPlaintext) -> Vec<Option<String>> {
         .iter()
         .map(|account| match account.asset {
             Asset::Btc => derive_btc_address(&vault.seed_phrase, &account.derivation_path),
-            Asset::Eth | Asset::Railgun => derive_eth_address(&vault.seed_phrase, &account.derivation_path),
+            Asset::Eth | Asset::Railgun => {
+                derive_eth_address(&vault.seed_phrase, &account.derivation_path)
+            }
             Asset::Sol => derive_sol_address(&vault.seed_phrase, &account.derivation_path),
             Asset::Xmr => None,
         })
@@ -1282,7 +1680,11 @@ fn eth_checksum_address(hex40: &str) -> String {
     out.push_str("0x");
     for (i, c) in lower.chars().enumerate() {
         if c.is_ascii_alphabetic() {
-            let nibble = if i % 2 == 0 { hash[i / 2] >> 4 } else { hash[i / 2] & 0xf };
+            let nibble = if i % 2 == 0 {
+                hash[i / 2] >> 4
+            } else {
+                hash[i / 2] & 0xf
+            };
             if nibble >= 8 {
                 out.push(c.to_ascii_uppercase());
             } else {
@@ -1306,7 +1708,9 @@ fn derive_sol_address(seed_phrase: &str, path_str: &str) -> Option<String> {
 // ── BTC PSBT signing ─────────────────────────────────────────────────────────
 
 fn sign_btc_psbt(seed_phrase: &str, path_str: &str, psbt_b64: &str) -> Result<String> {
-    let psbt_bytes = B64.decode(psbt_b64.trim()).context("PSBT base64 invalide")?;
+    let psbt_bytes = B64
+        .decode(psbt_b64.trim())
+        .context("PSBT base64 invalide")?;
     let mut psbt = Psbt::deserialize(&psbt_bytes).context("PSBT invalide")?;
 
     let mnemonic = Mnemonic::parse(seed_phrase).map_err(|e| anyhow!("seed invalide: {e}"))?;
@@ -1314,7 +1718,9 @@ fn sign_btc_psbt(seed_phrase: &str, path_str: &str, psbt_b64: &str) -> Result<St
     let secp = bitcoin::secp256k1::Secp256k1::new();
     let xpriv = Xpriv::new_master(Network::Bitcoin, &seed).context("derivation master key")?;
     let path: DerivationPath = path_str.parse().context("chemin invalide")?;
-    let child = xpriv.derive_priv(&secp, &path).context("derivation child key")?;
+    let child = xpriv
+        .derive_priv(&secp, &path)
+        .context("derivation child key")?;
     let privkey = child.to_priv();
     let pubkey = BtcPublicKey::from_private_key(&secp, &privkey);
 
@@ -1323,23 +1729,28 @@ fn sign_btc_psbt(seed_phrase: &str, path_str: &str, psbt_b64: &str) -> Result<St
     let mut signed = 0usize;
 
     for (i, input) in psbt.inputs.iter_mut().enumerate() {
-        if let Some(utxo) = &input.witness_utxo.clone() {
-            if utxo.script_pubkey.is_p2wpkh() {
-                let sighash = sighash_cache
-                    .p2wpkh_signature_hash(i, &utxo.script_pubkey, utxo.value, EcdsaSighashType::All)
-                    .context("calcul sighash P2WPKH")?;
-                let msg = bitcoin::secp256k1::Message::from_digest_slice(sighash.as_ref())
-                    .context("sighash invalide")?;
-                let sig = secp.sign_ecdsa(&msg, &privkey.inner);
-                let ecdsa_sig = btc_ecdsa::Signature { signature: sig, sighash_type: EcdsaSighashType::All };
-                input.partial_sigs.insert(pubkey, ecdsa_sig);
-                signed += 1;
-            }
+        if let Some(utxo) = &input.witness_utxo.clone()
+            && utxo.script_pubkey.is_p2wpkh()
+        {
+            let sighash = sighash_cache
+                .p2wpkh_signature_hash(i, &utxo.script_pubkey, utxo.value, EcdsaSighashType::All)
+                .context("calcul sighash P2WPKH")?;
+            let msg = bitcoin::secp256k1::Message::from_digest_slice(sighash.as_ref())
+                .context("sighash invalide")?;
+            let sig = secp.sign_ecdsa(&msg, &privkey.inner);
+            let ecdsa_sig = btc_ecdsa::Signature {
+                signature: sig,
+                sighash_type: EcdsaSighashType::All,
+            };
+            input.partial_sigs.insert(pubkey, ecdsa_sig);
+            signed += 1;
         }
     }
 
     if signed == 0 {
-        bail!("Aucun input P2WPKH correspondant a ce compte trouve dans le PSBT. Verifiez que le PSBT vient bien d'un wallet watch-only configure avec votre xpub BIP84.");
+        bail!(
+            "Aucun input P2WPKH correspondant a ce compte trouve dans le PSBT. Verifiez que le PSBT vient bien d'un wallet watch-only configure avec votre xpub BIP84."
+        );
     }
 
     Ok(B64.encode(psbt.serialize()))
@@ -1392,15 +1803,21 @@ fn sign_sol_transfer(
     let signing_key = SigningKey::from_bytes(&key);
     let sender: [u8; 32] = signing_key.verifying_key().to_bytes();
 
-    let rec_bytes = bs58::decode(recipient_b58).into_vec()
+    let rec_bytes = bs58::decode(recipient_b58)
+        .into_vec()
         .map_err(|e| anyhow!("adresse SOL invalide: {e}"))?;
-    if rec_bytes.len() != 32 { bail!("adresse SOL doit faire 32 octets"); }
+    if rec_bytes.len() != 32 {
+        bail!("adresse SOL doit faire 32 octets");
+    }
     let mut recipient = [0u8; 32];
     recipient.copy_from_slice(&rec_bytes);
 
-    let bh_bytes = bs58::decode(blockhash_b58).into_vec()
+    let bh_bytes = bs58::decode(blockhash_b58)
+        .into_vec()
         .map_err(|e| anyhow!("blockhash invalide: {e}"))?;
-    if bh_bytes.len() != 32 { bail!("blockhash doit faire 32 octets"); }
+    if bh_bytes.len() != 32 {
+        bail!("blockhash doit faire 32 octets");
+    }
     let mut blockhash = [0u8; 32];
     blockhash.copy_from_slice(&bh_bytes);
 
@@ -1415,20 +1832,25 @@ fn sign_sol_transfer(
     Ok(B64.encode(&tx))
 }
 
-fn sol_build_message(sender: &[u8; 32], recipient: &[u8; 32], blockhash: &[u8; 32], lamports: u64) -> Vec<u8> {
+fn sol_build_message(
+    sender: &[u8; 32],
+    recipient: &[u8; 32],
+    blockhash: &[u8; 32],
+    lamports: u64,
+) -> Vec<u8> {
     let system_program = [0u8; 32];
     let mut msg = Vec::new();
     msg.extend_from_slice(&[1u8, 0u8, 1u8]); // header
-    msg.extend(compact_u16(3));               // 3 account keys
+    msg.extend(compact_u16(3)); // 3 account keys
     msg.extend_from_slice(sender);
     msg.extend_from_slice(recipient);
     msg.extend_from_slice(&system_program);
     msg.extend_from_slice(blockhash);
-    msg.extend(compact_u16(1));               // 1 instruction
-    msg.push(2);                              // program_id_index = system program
-    msg.extend(compact_u16(2));               // 2 accounts
-    msg.push(0);                              // sender index
-    msg.push(1);                              // recipient index
+    msg.extend(compact_u16(1)); // 1 instruction
+    msg.push(2); // program_id_index = system program
+    msg.extend(compact_u16(2)); // 2 accounts
+    msg.push(0); // sender index
+    msg.push(1); // recipient index
     // SystemInstruction::Transfer { lamports }
     let mut data = Vec::new();
     data.extend_from_slice(&2u32.to_le_bytes());
@@ -1444,26 +1866,30 @@ fn compact_u16(val: u16) -> Vec<u8> {
     loop {
         let mut byte = (v & 0x7f) as u8;
         v >>= 7;
-        if v != 0 { byte |= 0x80; }
+        if v != 0 {
+            byte |= 0x80;
+        }
         out.push(byte);
-        if v == 0 { break; }
+        if v == 0 {
+            break;
+        }
     }
     out
 }
 
 // ── ETH transaction signing ───────────────────────────────────────────────────
 
-fn sign_eth_tx(
-    seed_phrase: &str,
-    path_str: &str,
+struct EthTx<'a> {
     nonce: u64,
     gas_price_wei: u64,
     gas_limit: u64,
-    to: &str,
+    to: &'a str,
     value_wei: u64,
     chain_id: u64,
-) -> Result<String> {
-    let to_hex = to.trim_start_matches("0x");
+}
+
+fn sign_eth_tx(seed_phrase: &str, path_str: &str, tx: EthTx<'_>) -> Result<String> {
+    let to_hex = tx.to.trim_start_matches("0x");
     if to_hex.len() != 40 {
         bail!("adresse destinataire invalide (doit faire 40 caracteres hex)");
     }
@@ -1475,20 +1901,22 @@ fn sign_eth_tx(
     let bitcoin_secp = bitcoin::secp256k1::Secp256k1::new();
     let xpriv = Xpriv::new_master(Network::Bitcoin, &seed).context("derivation master key")?;
     let path: DerivationPath = path_str.parse().context("chemin de derivation invalide")?;
-    let child = xpriv.derive_priv(&bitcoin_secp, &path).context("derivation child key")?;
+    let child = xpriv
+        .derive_priv(&bitcoin_secp, &path)
+        .context("derivation child key")?;
 
     let secret_key = secp256k1::SecretKey::from_slice(child.private_key.as_ref())
         .context("cle privee invalide")?;
 
     // EIP-155 signing hash
     let unsigned = rlp_list(&[
-        rlp_uint(nonce),
-        rlp_uint(gas_price_wei),
-        rlp_uint(gas_limit),
+        rlp_uint(tx.nonce),
+        rlp_uint(tx.gas_price_wei),
+        rlp_uint(tx.gas_limit),
         rlp_bytes(&to_bytes),
-        rlp_uint(value_wei),
-        rlp_bytes(&[]),   // data
-        rlp_uint(chain_id),
+        rlp_uint(tx.value_wei),
+        rlp_bytes(&[]), // data
+        rlp_uint(tx.chain_id),
         rlp_bytes(&[]),
         rlp_bytes(&[]),
     ]);
@@ -1496,14 +1924,14 @@ fn sign_eth_tx(
     let msg = secp256k1::Message::from_digest_slice(hash.as_ref()).context("hash invalide")?;
     let recoverable = secp.sign_ecdsa_recoverable(&msg, &secret_key);
     let (rec_id, sig_bytes) = recoverable.serialize_compact();
-    let v = chain_id * 2 + 35 + rec_id.to_i32() as u64;
+    let v = tx.chain_id * 2 + 35 + rec_id.to_i32() as u64;
 
     let signed = rlp_list(&[
-        rlp_uint(nonce),
-        rlp_uint(gas_price_wei),
-        rlp_uint(gas_limit),
+        rlp_uint(tx.nonce),
+        rlp_uint(tx.gas_price_wei),
+        rlp_uint(tx.gas_limit),
         rlp_bytes(&to_bytes),
-        rlp_uint(value_wei),
+        rlp_uint(tx.value_wei),
         rlp_bytes(&[]),
         rlp_uint(v),
         rlp_bytes(&sig_bytes[..32]),
@@ -1569,13 +1997,16 @@ fn usb_vault_path(usb_root: &Path) -> PathBuf {
 
 #[cfg(target_os = "macos")]
 fn usb_mounts() -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir("/Volumes") else { return Vec::new(); };
+    let Ok(entries) = fs::read_dir("/Volumes") else {
+        return Vec::new();
+    };
     entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .filter(|p| {
-            p.file_name().and_then(|n| n.to_str())
+            p.file_name()
+                .and_then(|n| n.to_str())
                 .map(|n| n != "Macintosh HD")
                 .unwrap_or(false)
         })
@@ -1593,9 +2024,15 @@ fn usb_mounts() -> Vec<PathBuf> {
     ] {
         if let Ok(entries) = fs::read_dir(&base) {
             mounts.extend(
-                entries.filter_map(|e| e.ok()).map(|e| e.path())
+                entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.path())
                     .filter(|p| p.is_dir())
-                    .filter(|p| p.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false)),
+                    .filter(|p| {
+                        p.read_dir()
+                            .map(|mut d| d.next().is_some())
+                            .unwrap_or(false)
+                    }),
             );
         }
     }
@@ -1611,7 +2048,9 @@ fn usb_mounts() -> Vec<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn usb_mounts() -> Vec<PathBuf> { Vec::new() }
+fn usb_mounts() -> Vec<PathBuf> {
+    Vec::new()
+}
 
 // ── Detect if running from USB ───────────────────────────────────────────────
 
@@ -1623,7 +2062,11 @@ fn usb_volume_root_for_current_exe() -> Option<PathBuf> {
     let second = c.next()?;
     let third = c.next()?;
     if first.as_os_str() == "/" && second.as_os_str() == "Volumes" {
-        Some(PathBuf::from("/").join(second.as_os_str()).join(third.as_os_str()))
+        Some(
+            PathBuf::from("/")
+                .join(second.as_os_str())
+                .join(third.as_os_str()),
+        )
     } else {
         None
     }
@@ -1661,7 +2104,9 @@ fn usb_volume_root_for_current_exe() -> Option<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn usb_volume_root_for_current_exe() -> Option<PathBuf> { None }
+fn usb_volume_root_for_current_exe() -> Option<PathBuf> {
+    None
+}
 
 // ── Install on USB ───────────────────────────────────────────────────────────
 
@@ -1739,12 +2184,21 @@ fn init_vault(path: &Path, name: String) -> Result<()> {
     Ok(())
 }
 
-fn create_vault_with_passphrase(path: &Path, name: String, passphrase: String) -> Result<VaultPlaintext> {
+fn create_vault_with_passphrase(
+    path: &Path,
+    name: String,
+    passphrase: String,
+) -> Result<VaultPlaintext> {
     let mnemonic = Mnemonic::generate_in(Language::English, 24)?;
     create_vault_from_seed(path, name, mnemonic.to_string(), passphrase)
 }
 
-fn create_vault_from_seed(path: &Path, name: String, seed_phrase: String, passphrase: String) -> Result<VaultPlaintext> {
+fn create_vault_from_seed(
+    path: &Path,
+    name: String,
+    seed_phrase: String,
+    passphrase: String,
+) -> Result<VaultPlaintext> {
     if path.exists() {
         bail!("vault already exists at {}", path.display());
     }
@@ -1791,12 +2245,21 @@ fn status(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn add_account(path: &Path, asset: Asset, label: String, derivation_path: Option<String>) -> Result<()> {
+fn add_account(
+    path: &Path,
+    asset: Asset,
+    label: String,
+    derivation_path: Option<String>,
+) -> Result<()> {
     ensure_vault_exists(path)?;
     let passphrase = read_passphrase()?;
     let mut plaintext = decrypt_vault(path, &passphrase)?;
     let deriv_path = derivation_path.unwrap_or_else(|| next_account_path(&plaintext, asset));
-    plaintext.accounts.push(Account { asset, label, derivation_path: deriv_path });
+    plaintext.accounts.push(Account {
+        asset,
+        label,
+        derivation_path: deriv_path,
+    });
     write_vault(path, &plaintext, passphrase)?;
     println!("account added");
     Ok(())
@@ -1808,7 +2271,10 @@ fn list_accounts(path: &Path) -> Result<()> {
     let plaintext = decrypt_vault(path, &passphrase)?;
     println!("{}", plaintext.name);
     for account in plaintext.accounts {
-        println!("- {:?}: {} ({})", account.asset, account.label, account.derivation_path);
+        println!(
+            "- {:?}: {} ({})",
+            account.asset, account.label, account.derivation_path
+        );
     }
     Ok(())
 }
@@ -1894,7 +2360,10 @@ fn read_vault_file(path: &Path) -> Result<VaultFile> {
 
 fn ensure_vault_exists(path: &Path) -> Result<()> {
     if !path.exists() {
-        bail!("vault not found at {}. Run `usb-crypto-wallet init` first.", path.display());
+        bail!(
+            "vault not found at {}. Run `usb-crypto-wallet init` first.",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -1934,7 +2403,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(input: &str) -> Result<Vec<u8>> {
-    if input.len() % 2 != 0 {
+    if !input.len().is_multiple_of(2) {
         bail!("invalid hex length");
     }
     let mut out = Vec::with_capacity(input.len() / 2);
@@ -1973,7 +2442,8 @@ mod tests {
     fn vault_encrypt_decrypt_roundtrip() {
         let mut nonce = [0u8; 8];
         OsRng.fill_bytes(&mut nonce);
-        let path = std::env::temp_dir().join(format!("usb-wallet-test-{}.json", hex_encode(&nonce)));
+        let path =
+            std::env::temp_dir().join(format!("usb-wallet-test-{}.json", hex_encode(&nonce)));
         let plaintext = VaultPlaintext {
             name: "test vault".to_string(),
             seed_phrase: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".to_string(),
@@ -2000,7 +2470,10 @@ mod tests {
         // Expected ETH address: 0x9858EfFD232B4033E47d90003D41EC34EcaedA94
         let seed = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let addr = derive_eth_address(seed, "m/44'/60'/0'/0/0").unwrap();
-        assert_eq!(addr.to_lowercase(), "0x9858effd232b4033e47d90003d41ec34ecaeda94");
+        assert_eq!(
+            addr.to_lowercase(),
+            "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+        );
     }
 
     #[test]
@@ -2018,7 +2491,10 @@ mod tests {
         mac.update(&seed);
         let result = mac.finalize().into_bytes();
         let master_key = hex_encode(&result[..32]);
-        assert_eq!(master_key, "2b4be7f19ee27bbf30c667b642d5f4aa69fd169872f8fc3059c08ebae2eb19e7");
+        assert_eq!(
+            master_key,
+            "2b4be7f19ee27bbf30c667b642d5f4aa69fd169872f8fc3059c08ebae2eb19e7"
+        );
     }
 
     #[test]
@@ -2027,7 +2503,10 @@ mod tests {
         // To verify the exact address, import the seed into Phantom with path m/44'/501'/0'/0'
         let seed = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let addr = derive_sol_address(seed, "m/44'/501'/0'/0'").unwrap();
-        assert!(addr.len() >= 32 && addr.len() <= 44, "SOL address should be 32-44 chars base58");
+        assert!(
+            addr.len() >= 32 && addr.len() <= 44,
+            "SOL address should be 32-44 chars base58"
+        );
     }
 
     #[test]
@@ -2049,5 +2528,3 @@ mod tests {
         assert_eq!(rlp_uint(128), vec![0x81, 0x80]);
     }
 }
-
-
