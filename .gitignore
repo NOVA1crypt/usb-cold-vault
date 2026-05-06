@@ -1,0 +1,16 @@
+/target
+/dist
+
+# Vault files — NEVER commit these (contain encrypted private keys)
+.usb-wallet/
+.usb-crypto-wallet/
+vault.json
+*.json.bak
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
+*.swp
