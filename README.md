@@ -1,102 +1,189 @@
 # USB Crypto Wallet
 
-Un coffre-fort crypto portable et chiffré, conçu pour tourner depuis une clé USB.
+Portable encrypted crypto vault designed to run from a USB drive.
 
-> **Avertissement** : Ce projet est un prototype éducatif. Pour des montants importants, utilisez un vrai hardware wallet (Ledger, Trezor) avec secure element. Une clé USB classique n'offre pas les mêmes garanties de sécurité.
+USB Crypto Wallet stores a BIP-39 seed phrase in an encrypted local vault and lets you derive accounts, view addresses, and sign selected offline transactions from a small Rust desktop app.
 
-## Fonctionnalités
+> **Security warning**
+>
+> This project is an educational prototype. A normal USB drive is not a hardware wallet and does not provide a secure element, physical confirmation, firmware isolation, or supply-chain protections. For meaningful funds, use a dedicated hardware wallet such as Ledger or Trezor.
 
-- **Coffre chiffré** — ChaCha20-Poly1305 + Argon2id, la seed n'est jamais stockée en clair
-- **BIP-39** — génération de seed phrase 24 mots (ou import d'une seed existante)
-- **Multi-crypto** — BTC (BIP-84 native segwit), ETH (BIP-44 + EIP-55 checksum), SOL (SLIP-0010 / BIP-44)
-- **Signature offline** — BTC (PSBT P2WPKH), ETH (EIP-155 legacy), SOL (System Program transfer)
-- **Interface graphique** — thème sombre avec onglets Comptes / Envoyer / Sauvegarde
-- **Mode USB** — détecte automatiquement si le binaire tourne depuis une clé USB
-- **Verrouillage de compte** — une fois installé sur la clé, on peut bloquer l'ajout de nouveaux comptes
-- **Cross-platform** — macOS (ARM64 + x64 Universal), Linux x64, Windows x64
+## Features
 
-## Installation sur une clé USB
+- **Encrypted vault**: ChaCha20-Poly1305 encryption with an Argon2id-derived key.
+- **BIP-39 seed support**: generate a new 24-word seed phrase or import an existing seed.
+- **Account derivation**: BTC, ETH, SOL, Railgun-compatible ETH path, and placeholder XMR support.
+- **Offline signing**: BTC P2WPKH PSBT, ETH EIP-155 legacy transactions, and SOL System Program transfers.
+- **Desktop UI**: dark themed egui interface with Accounts, Send, and Backup tabs.
+- **USB mode**: detects when the app is launched from a USB volume and stores the vault beside the app.
+- **Account lock**: optionally prevent adding or deleting accounts after setup.
+- **Cross-platform build scripts**: macOS, Linux x64, and Windows x64 distribution targets.
 
-1. Depuis votre machine, lancez l'app :
-   ```bash
-   cargo run
-   ```
-2. Dans l'onglet **Sauvegarde**, cliquez **Installer sur clé USB**.
-3. L'app copie le binaire sur la clé et crée le coffre chiffré.
-4. Depuis la clé, double-cliquez sur `USB Crypto Wallet.app` (macOS) ou lancez le binaire directement.
+## Supported Assets
 
-## Utilisation
+| Asset | Derivation | Address | Offline signing |
+| --- | --- | --- | --- |
+| BTC | `m/84'/0'/i'/0/0` | Native SegWit `bc1q...` | PSBT P2WPKH |
+| ETH | `m/44'/60'/i'/0/0` | EIP-55 checksum | EIP-155 legacy |
+| SOL | `m/44'/501'/i'/0'/0'` | Base58 | System Program transfer |
+| Railgun | `m/44'/60'/i'/0/0` | ETH-compatible | Not implemented |
+| XMR | Not implemented | Not implemented | Not implemented |
 
-### Interface graphique
+## Quick Start
+
+Install Rust first:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Run the desktop app:
 
 ```bash
 cargo run
-# ou forcer le GUI :
+```
+
+Or explicitly launch the GUI:
+
+```bash
 cargo run -- gui
 ```
 
-### Mode terminal
+The default vault path is:
 
-```bash
-cargo run -- init                                    # créer un nouveau coffre
-cargo run -- status                                  # état du coffre
-cargo run -- list                                    # lister les comptes
-cargo run -- add-account eth --label "Cold ETH"     # ajouter un compte
-cargo run -- reveal-seed                             # afficher la seed (machine offline seulement !)
+```text
+.usb-wallet/vault.json
 ```
 
-Chemin du coffre par défaut : `.usb-wallet/vault.json`  
-Chemin personnalisé :
-```bash
-usb-crypto-wallet --vault /Volumes/MACLE/.usb-wallet/vault.json init
+Vault files are intentionally ignored by Git.
+
+## Install On A USB Drive
+
+1. Run the app from your computer with `cargo run`.
+2. Open the **Sauvegarde** tab.
+3. Choose a detected USB volume.
+4. Click **Installer sur la cle USB**.
+5. Launch the copied app from the USB drive.
+
+On macOS the app is copied as:
+
+```text
+USB Crypto Wallet.app
 ```
 
-## Compilation
+On Linux and Windows the executable is copied directly to the USB root.
 
-### Développement
+## CLI Usage
+
+Create a new encrypted vault:
 
 ```bash
-cargo build
+cargo run -- init
+```
+
+Check vault status:
+
+```bash
+cargo run -- status
+```
+
+List accounts:
+
+```bash
+cargo run -- list
+```
+
+Add an account:
+
+```bash
+cargo run -- add-account eth --label "Cold ETH"
+```
+
+Reveal the seed phrase:
+
+```bash
+cargo run -- reveal-seed
+```
+
+Use a custom vault path:
+
+```bash
+cargo run -- --vault /Volumes/MY_USB/.usb-wallet/vault.json status
+```
+
+## Development
+
+Run the standard checks:
+
+```bash
+cargo fmt --check
+cargo clippy -- -D warnings
 cargo test
+cargo build
 ```
 
-### Distribution multi-plateforme
+The repository also includes a GitHub Actions workflow at:
 
-Requiert [Rust](https://rustup.rs), [Zig](https://ziglang.org) (`brew install zig`) et `cargo-zigbuild` :
+```text
+.github/workflows/ci.yml
+```
+
+## Distribution Builds
+
+The multi-platform build script requires Rust, Zig, and `cargo-zigbuild`.
+
+On macOS:
 
 ```bash
+brew install zig
+cargo install cargo-zigbuild
 bash scripts/build-all.sh
 ```
 
-Produit dans `dist/` :
-| Dossier | Plateforme |
-|---|---|
-| `macos-universal/` | macOS ARM64 + x64 (Universal Binary) |
-| `linux-x64/` | Linux x64 |
-| `windows-x64/` | Windows x64 |
+Artifacts are written to `dist/`:
 
-## Cryptos supportées
+| Folder | Platform |
+| --- | --- |
+| `macos-universal/` | macOS ARM64 + x64 universal app |
+| `linux-x64/` | Linux x64 binary |
+| `windows-x64/` | Windows x64 executable |
 
-| Asset | Dérivation | Adresse | Signature |
-|---|---|---|---|
-| BTC | BIP-84 (`m/84'/0'/i'/0/0`) | `bc1q…` P2WPKH | PSBT |
-| ETH | BIP-44 (`m/44'/60'/i'/0/0`) | EIP-55 checksum | EIP-155 legacy |
-| SOL | SLIP-0010 (`m/44'/501'/i'/0'/0'`) | base58 | System Program transfer |
-| XMR | — | — | non implémenté |
-| Railgun | — | — | non implémenté |
+For a local macOS `.app` package only:
 
-## Sécurité
+```bash
+bash scripts/package-macos-app.sh
+```
 
-- La seed phrase n'est jamais écrite en clair sur le disque
-- Le coffre est chiffré avec ChaCha20-Poly1305, la clé dérivée par Argon2id depuis votre passphrase
-- Initialisez toujours la seed sur une machine **offline**
-- Notez votre seed phrase sur papier ou métal, jamais dans le cloud
-- N'utilisez pas `reveal-seed` sur une machine connectée à internet
+## Security Model
+
+USB Crypto Wallet is designed for offline workflows:
+
+- Create or import the seed on a trusted offline machine.
+- Store the vault only on media you physically control.
+- Use a long passphrase that is not reused anywhere else.
+- Back up the seed phrase on paper or metal.
+- Never store the seed phrase in cloud notes, screenshots, password managers, or chat apps.
+- Use `reveal-seed` only on an offline machine.
+
+The encrypted vault protects against casual file disclosure, but it cannot protect against malware, keyloggers, compromised operating systems, malicious binaries, weak passphrases, or physical attacks on the USB drive.
+
+## Project Layout
+
+```text
+src/main.rs                  Rust app, GUI, vault, derivation, signing, tests
+scripts/build-all.sh         Cross-platform release build script
+scripts/package-macos-app.sh Local macOS .app packager
+.github/workflows/ci.yml     GitHub Actions checks
+```
 
 ## Roadmap
 
-- [ ] XMR : spend/view keys + transactions offline
-- [ ] Railgun : integration SDK + viewing keys
-- [ ] Mode lecture seule (adresses publiques sans déchiffrer la seed)
-- [ ] Tests automatisés chiffrement/déchiffrement
-- [ ] Binaires signés (notarisés macOS, signés Windows)
+- XMR account derivation and offline transaction support.
+- Railgun SDK integration and viewing key workflow.
+- Read-only mode for public addresses without decrypting the seed.
+- Signed and notarized release binaries.
+- More integration tests for transaction signing flows.
+
+## License
+
+No license has been selected yet. Add a `LICENSE` file before publishing if you want others to reuse, modify, or distribute the code.
